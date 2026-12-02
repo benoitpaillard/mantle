@@ -1,5 +1,6 @@
 //! mantle: STL -> shell-first hybrid CFD mesh (OpenFOAM polyMesh + SU2). See `--help`.
 use rcore::dexel::Tri;
+use rcore::layers::Columns;
 use rcore::hexcore::{self, Options};
 use rcore::checks;
 use rcore::pipeline::{self, MeshSpec, Summary};
@@ -22,6 +23,12 @@ usage: mantle INPUT.stl -o CASE_DIR [options]
   --h-surf H           surface cell size (default bbox length / preset divisor)
   --farfield F         domain side = F * bbox length, cube centred on the body (default 5)
   --level L            octree depth (default: smallest with side/2^L <= h_surf)
+  --domain-origin X,Y,Z --domain-size S  place the octree cube explicitly (default: centred on the body, side from --farfield)
+  --grade G --h-max H --repair-sj R      bulk size gradation (default 0.25), largest cell (default none), layer repair threshold (default 0.05)
+  --root-plane Y       half domain: hold the open root of the body in the plane y = Y (a plain wall without layers);
+                       --root-tol T is the capture distance, in mesh units (default 0.03)
+  --box-max X,Y,Z      drop the cells starting on or beyond this corner, uncut; each limit must be an octree face plane
+  --x-NAME VALUE       study settings without a documented option, including local zones: feature-h, feature-r, tip-h, tip-y
   --fillet F           shell fillet radius at concave creases, in units of delta (default 1.0; 0 = plain offset)
   --feature-angle DEG  sharp-edge threshold (default 60): edges turning more get multiple layer directions (fans); smoother facet edges get smoothed
                        normals. 60 deg keeps the first cell's scaled Jacobian >= cos(30 deg) = 0.87 where an edge is smoothed
@@ -94,10 +101,19 @@ struct Cli {
     json: bool,
     force: bool,
     report_only: bool,
+    grade: f64,
+    h_max: f64,
+    repair_sj: f64,
+    domain_origin: Option<[f64; 3]>,
+    domain_size: Option<f64>,
+    root_plane: Option<f64>,
+    root_tol: f64,
+    box_max: Option<[f64; 3]>,
+    study: Vec<(String, String)>,
 }
 
 fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
-    let mut c = Cli { input: PathBuf::new(), out: PathBuf::new(), yplus: None, re: None, dy0: None, layers: None, growth: 1.2, delta: None, h_surf: None, farfield: 5.0, preset: "medium".into(), level: None, fillet: 1.0, angle: 60.0, edge_nodes: true, phong: true, untangle_layers: false, relax_first: true, curvature: false, graded: false, pillow_init: hexcore::PillowInit::ClosestPoint, untangler: hexcore::Untangler::Local, grade_z: None, grade_fac: 0.5, edge_refine: None, fan_split: None, shell_centroid: 10, fan_align: (false, false), fan_bend: false, fan_refine: None, curv_c: 0.25, h_min: None, su2: true, foam: true, quiet: false, json: false, force: false, report_only: false };
+    let mut c = Cli { input: PathBuf::new(), out: PathBuf::new(), yplus: None, re: None, dy0: None, layers: None, growth: 1.2, delta: None, h_surf: None, farfield: 5.0, preset: "medium".into(), level: None, fillet: 1.0, angle: 60.0, edge_nodes: true, phong: true, untangle_layers: false, relax_first: true, curvature: false, graded: false, pillow_init: hexcore::PillowInit::ClosestPoint, untangler: hexcore::Untangler::Local, grade_z: None, grade_fac: 0.5, edge_refine: None, fan_split: None, shell_centroid: 10, fan_align: (false, false), fan_bend: false, fan_refine: None, curv_c: 0.25, h_min: None, su2: true, foam: true, quiet: false, json: false, force: false, report_only: false, grade: 0.25, h_max: f64::INFINITY, repair_sj: 0.05, domain_origin: None, domain_size: None, root_plane: None, root_tol: 0.03, box_max: None, study: Vec::new() };
     let (mut have_in, mut have_out) = (false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -142,6 +158,20 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
             "--json" => c.json = true,
             "--force" => c.force = true,
             "--report-only" => c.report_only = true,
+            "--grade" => c.grade = num(val("G")?, a)?,
+            "--h-max" => c.h_max = num(val("H")?, a)?,
+            "--repair-sj" => c.repair_sj = val("R")?.parse().map_err(|_| "--repair-sj: number >= 0".to_string())?,
+            "--domain-size" => c.domain_size = Some(num(val("S")?, a)?),
+            "--domain-origin" => c.domain_origin = Some(triple(&val("X,Y,Z")?, a)?),
+            "--root-plane" => c.root_plane = Some(val("Y")?.parse().map_err(|_| "--root-plane: number".to_string())?),
+            "--root-tol" => c.root_tol = num(val("T")?, a)?,
+            "--box-max" => c.box_max = Some(triple(&val("X,Y,Z")?, a)?),
+            s if s.starts_with("--x-") => {
+                let v = val("value")?;
+                // validate the name and value now; applied to the mesh spec once it exists
+                study(&mut MeshSpec::default(), &s[4..], &v)?;
+                c.study.push((s[4..].to_string(), v));
+            }
             s if s.starts_with('-') => return Err(format!("unknown option {s} (see --help)")),
             s => {
                 if have_in {
@@ -316,12 +346,17 @@ fn run(c: &Cli) -> Result<(), String> {
     if !note.is_empty() && !c.quiet && !c.json {
         eprintln!("note: {note}");
     }
-    let spec = MeshSpec {
-        origin: [ctr[0] - side / 2.0, ctr[1] - side / 2.0, ctr[2] - side / 2.0],
-        size: side,
+    let mut spec = MeshSpec {
+        origin: c.domain_origin.unwrap_or([ctr[0] - side / 2.0, ctr[1] - side / 2.0, ctr[2] - side / 2.0]),
+        size: c.domain_size.unwrap_or(side),
+        h_max: c.h_max,
+        repair_sj: c.repair_sj,
+        root_plane: c.root_plane,
+        root_tol: c.root_tol,
+        box_max: c.box_max,
         lmax: level,
         h_surf,
-        grade: 0.25,
+        grade: c.grade,
         delta,
         opt: Options { fillet: c.fillet, graded_shell: c.graded, pillow_init: c.pillow_init, untangler: c.untangler, shell_centroid: c.shell_centroid, ..Options::default() },
         nlayers: n,
@@ -345,6 +380,9 @@ fn run(c: &Cli) -> Result<(), String> {
         write_su2: c.su2,
         ..MeshSpec::default()
     };
+    for (name, value) in &c.study {
+        study(&mut spec, name, value)?;
+    }
     let r = pipeline::run_with(&tris, &spec, &c.out, Some(&geom))?;
     let params = report::Params {
         input: input.replace('\\', "/"),
@@ -417,6 +455,52 @@ fn print_text(c: &Cli, r: &Summary, nt: usize, lo: [f64; 3], hi: [f64; 3], g: [f
     println!("first cell min/median/max {:.4e} / {:.4e} / {:.4e}", r.first_min, r.first_median, r.first_max);
     println!("timings    octree {}  hexcore {}  layers {}  foam {}  su2 {}  total {}", t(r.t_octree), t(r.t_hexcore), t(r.t_layers), t(r.t_foam), t(r.t_su2), t(r.t_total));
     println!("output     {}", Path::new(&c.out).display());
+}
+
+fn triple(v: &str, option: &str) -> Result<[f64; 3], String> {
+    let x: Vec<f64> = v.split(',').filter_map(|x| x.parse::<f64>().ok().filter(|x| x.is_finite())).collect();
+    match (x.as_slice(), v.split(',').count()) {
+        (&[a, b, c], 3) => Ok([a, b, c]),
+        _ => Err(format!("{option}: need X,Y,Z, got '{v}'")),
+    }
+}
+
+/// `--x-NAME VALUE`: pipeline settings without a documented option. Unset = default behaviour.
+fn study(s: &mut MeshSpec, name: &str, value: &str) -> Result<(), String> {
+    let num = || value.parse::<f64>().map_err(|_| format!("--x-{name}: number"));
+    let on = value == "on";
+    match name {
+        "snap" => s.snap = num()?,
+        "hg-k" => s.hg_k = num()?,
+        "features" => s.features = on,
+        "cont" => s.cont = num()? as u8,
+        "cont-rings" => s.cont_rings = num()? as usize,
+        "zip" => s.zip = on,
+        "smooth" => s.smooth = num()? as i64,
+        "extra-levels" => s.extra_levels = num()? as u8,
+        "columns" => if value == "nearest" { s.columns = Columns::Nearest },
+        "gamma" => s.opt.gamma = num()?,
+        "theta-max" => s.opt.theta_max = num()?,
+        "core-move" => s.opt.core_move = num()?,
+        "opt-cap" => s.opt.opt_cap = num()?,
+        "opt-ring" => s.opt.opt_ring = on,
+        "opt-sweeps" => s.opt.opt_sweeps = num()? as usize,
+        "sj-remove" => s.opt.sj_remove = num()?,
+        "fillet-k" => s.opt.fillet_k = num()?,
+        "relax-step" => s.relax_step = num()?,
+        "relax-max" => s.relax_max = num()?,
+        "relax-rounds" => s.relax_rounds = num()? as usize,
+        "merge" => s.merge = Some(on),
+        "merge-cap" => s.merge_cap = num()? as u32,
+        "merge-passes" => s.merge_passes = num()? as usize,
+        "untangle-rings" => s.untangle_rings = num()? as usize,
+        "feature-h" => s.zones.feature_h = Some(num()?),
+        "feature-r" => s.zones.feature_r = num()?,
+        "tip-h" => s.zones.tip_h = Some(num()?),
+        "tip-y" => s.zones.tip_y = Some(num()?),
+        _ => return Err(format!("unknown study setting --x-{name}")),
+    }
+    Ok(())
 }
 
 fn main() {
