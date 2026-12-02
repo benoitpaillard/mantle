@@ -26,6 +26,15 @@ mantle is an open-source mesh generator for viscous CFD. It reads an STL and wri
 
 > **Status: research prototype.** The 2D method is validated against snappyHexMesh, Gmsh and NASA reference data. In 3D, mantle is benchmarked head to head against snappyHexMesh and cfMesh on the ONERA M6 wing and a second, untuned wing ([full benchmark](docs/BENCHMARK_3D_v1.md)). Open items: about ten invalid cells at wing-tip trailing-edge corners at y+ ≈ 1, and sharp concave junctions (see [Limitations](#limitations)). Not production-ready yet: bug reports and test geometries are very welcome.
 
+## Changes in this fork
+
+Fork of [Syphonicc/mantle](https://github.com/Syphonicc/mantle) (Apache-2.0). All additions are opt-in.
+
+- **2D prototype** (`proto2d/sfhm2d_v8.py`): rectangular domains (`--bounds`), bodies read from files, one wall patch
+  per body, merged far-field patch, symmetry sides. Tests: `proto2d/test_sfhm2d_v8.py`.
+- **3D** (`rcore`): half-domain meshing (`--root-plane`, `--box-max`), explicit octree placement, sizing options,
+  local refinement zones and `--x-NAME` study settings. Regression script: `rcore/tests/compare_half_wing.py`.
+
 ## Highlights
 
 - **3D, ONERA M6 at y+ ≈ 1: 95 % of the wall gets the requested first cell** (the rest is the thin trailing edge, where mantle raises the first cell locally to keep the cells valid), against 0 % for snappyHexMesh (best of 6 tuned configurations: layers collapse) and 13 % for cfMesh ([details](#3d-head-to-head-onera-m6-and-a-second-wing)).
