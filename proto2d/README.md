@@ -14,3 +14,12 @@ v2 (eikonal shell + safety net), v3 (y+-aware layers), v4 (ingest defeaturing, c
 python3 sfhm2d_v4.py --geom dirty --out runs/v4/sfhm_dirty --plot   # repairs are printed and stored in sfhm_info.json
 ```
 Outputs: `runs/<case>/constant/polyMesh`, `sfhm_info.json`, `mesh_*.png`, `log.checkMesh`.
+
+v8 adds opt-in rectangular domains, body files and solver-ready patches (without them the mesh is the v7 mesh):
+```bash
+python3 sfhm2d_v8.py --geom main=main.dat,flap=flap.dat --bounds -8 12 -6 6 --domain 4 --lmin 4 --lmax 10 \
+    --body-patches --farfield-patch inout --sides symmetry --out runs/v8/two_element
+python3 test_sfhm2d_v8.py
+```
+`--bounds` is tiled by square roots of side `--domain`, so both extents must be multiples of it. Body files have
+one title line followed by `x y` points of a closed loop. `--su2` is not available with the new patch options.
