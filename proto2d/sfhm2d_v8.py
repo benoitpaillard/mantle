@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-SFHM-2D v7: shell-first hybrid mesher, 2D prototype.
+SFHM-2D v8: shell-first hybrid mesher, 2D prototype.
+
+v8 changes vs v7 (all opt-in; without the new options the mesh is the v7 mesh):
+  --bounds XMIN XMAX YMIN YMAX  rectangular domain, tiled by square quadtree roots of side
+                                --domain (both extents must be whole multiples of it);
+                                --lmin / --lmax count levels below one root
+  --geom name=file.dat,...      closed bodies read from files (one title line, then x y)
+  --body-patches                one wall patch per body, named after it, instead of 'wall'
+  --farfield-patch NAME         merge inlet/outlet/top/bottom into one patch
+  --sides {empty,symmetry}      type of the two extrusion faces; 'symmetry' names the patch 'sym'
 
 v7 changes vs v6: native SU2 writer (--su2: tri/quad elements, polygons split by max-min-angle
 fans, markers wall/farfield).
@@ -82,7 +91,19 @@ def _dedupe(polys, tol=1e-12):
     return out
 
 def geometry(name):
+    if "=" in name:
+        return _dedupe([(pts, True) for pts in load_bodies(name).values()])
     return _dedupe(_geometry(name))
+
+def load_bodies(spec):
+    """'name=file,name=file' -> {name: (n, 2) closed polyline}; each file has one title line."""
+    bodies = {}
+    for item in spec.split(","):
+        name, path = item.split("=", 1)
+        if not name.isidentifier() or name in bodies:
+            raise ValueError(f"bad or repeated body name: {name!r}")
+        bodies[name] = np.loadtxt(path, skiprows=1)[:, :2]
+    return bodies
 
 def _geometry(name):
     """returns list of (pts, closed) polylines"""
@@ -485,10 +506,11 @@ def shell_check(imp, loops, P, psi_g, solid, sdf_g, q_g, k_g, hg, body_lab, body
 # quadtree
 # ----------------------------------------------------------------------------
 class Quadtree:
-    def __init__(self, x0, y0, size, lmax):
+    def __init__(self, x0, y0, size, lmax, nx=1, ny=1):
         self.x0, self.y0, self.size, self.lmax = x0, y0, size, lmax
-        self.leaves = {(0, 0, 0)}
-        self.occ = [set() for _ in range(lmax + 1)]; self.occ[0].add((0, 0))
+        self.nx, self.ny = nx, ny            # level-0 roots of side `size`
+        self.leaves = {(0, i, j) for i in range(nx) for j in range(ny)}
+        self.occ = [set() for _ in range(lmax + 1)]; self.occ[0] = {(i, j) for _, i, j in self.leaves}
     def h(self, l): return self.size / 2 ** l
     def box(self, key):
         l, i, j = key; h = self.h(l)
@@ -533,6 +555,15 @@ class Quadtree:
                 a, b = c[s], c[(s + 1) % 4]
                 out.append(((a[0] + b[0]) // 2, (a[1] + b[1]) // 2))
         return out
+
+def root_counts(bounds, side):
+    counts = []
+    for lo, hi in (bounds[:2], bounds[2:]):
+        n = round((hi - lo) / side)
+        if n < 1 or abs(n * side - (hi - lo)) > 1e-9 * side:
+            raise ValueError(f"extent {hi - lo} is not a whole multiple of the root size {side} (--domain)")
+        counts.append(n)
+    return tuple(counts)
 
 # ----------------------------------------------------------------------------
 # main mesher
@@ -610,7 +641,15 @@ def build(args):
 
         # ---- quadtree ----
         t2 = time.time()
-        D = args.domain; qt = Quadtree(-D / 2, -D / 2 + 0.5 * (bb0[1] + bb1[1]), D, args.lmax)
+        D = args.domain
+        bounds = getattr(args, 'bounds', None)
+        if bounds:
+            nroot = root_counts(bounds, D)
+            if not (bounds[0] < bb0[0] and bb1[0] < bounds[1] and bounds[2] < bb0[1] and bb1[1] < bounds[3]):
+                raise ValueError("--bounds must enclose every body")
+            qt = Quadtree(bounds[0], bounds[2], D, args.lmax, *nroot)
+        else:
+            qt = Quadtree(-D / 2, -D / 2 + 0.5 * (bb0[1] + bb1[1]), D, args.lmax)
         hmin = qt.h(args.lmax)
         # base refinement
         for _ in range(args.lmin): 
@@ -728,7 +767,7 @@ def build(args):
                 edge_cells.setdefault((min(u, v), max(u, v)), []).append((ci, u, v))
         nxt = {}
         box_edges = []
-        xmin, xmax = qt.x0, qt.x0 + D; ymin, ymax = qt.y0, qt.y0 + D
+        xmin, xmax = qt.x0, qt.x0 + qt.nx * D; ymin, ymax = qt.y0, qt.y0 + qt.ny * D
         for e, lst in edge_cells.items():
             if len(lst) == 1:
                 ci, u, v = lst[0]
@@ -1006,8 +1045,10 @@ def build(args):
                 frac_cols_reduced=float(np.mean(np.concatenate(ncol_all) < N)) if ncol_all else None)
     out = args.out
     os.makedirs(out, exist_ok=True)
-    write_polymesh(out, P, cells, (xmin, xmax, ymin, ymax), args.dz)
-    write_system(out)
+    bodies = load_bodies(args.geom) if getattr(args, 'body_patches', False) else None
+    walls = write_polymesh(out, P, cells, (xmin, xmax, ymin, ymax), args.dz, bodies,
+                           getattr(args, 'farfield_patch', None), getattr(args, 'sides', 'empty'))
+    write_system(out, walls)
     if args.su2: info['su2'] = write_su2(os.path.join(out, 'mesh.su2'), P, cells, (xmin, xmax, ymin, ymax))
     with open(os.path.join(out, 'sfhm_info.json'), 'w') as f: json.dump(info, f, indent=1)
     if args.plot:
@@ -1015,7 +1056,15 @@ def build(args):
     return info
 
 # ----------------------------------------------------------------------------
-def write_polymesh(case, P, cells, box, dz):
+def _segment_distance(points, loop):
+    a = loop; ab = np.roll(loop, -1, axis=0) - a
+    out = np.empty(len(points))
+    for k, p in enumerate(points):
+        t = np.clip(((p - a) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-30), 0, 1)
+        out[k] = np.min(np.linalg.norm(p - a - t[:, None] * ab, axis=1))
+    return out
+
+def write_polymesh(case, P, cells, box, dz, bodies=None, farfield=None, sides='empty'):
     xmin, xmax, ymin, ymax = box
     npt = len(P)
     edge_cells = {}
@@ -1024,7 +1073,9 @@ def write_polymesh(case, P, cells, box, dz):
         for k in range(n):
             u, v = c[k], c[(k + 1) % n]
             edge_cells.setdefault((min(u, v), max(u, v)), []).append((ci, u, v))
-    internal = []; bnd = {'wall': [], 'inlet': [], 'outlet': [], 'top': [], 'bottom': []}
+    walls = list(bodies) if bodies else ['wall']
+    far = ['inlet', 'outlet', 'top', 'bottom']
+    internal = []; bnd = {name: [] for name in walls + far}
     for e, lst in edge_cells.items():
         if len(lst) == 2:
             (c1, u1, v1), (c2, u2, v2) = lst
@@ -1037,7 +1088,10 @@ def write_polymesh(case, P, cells, box, dz):
             elif abs(mx[0] - xmax) < tol: bnd['outlet'].append((ci, u, v))
             elif abs(mx[1] - ymax) < tol: bnd['top'].append((ci, u, v))
             elif abs(mx[1] - ymin) < tol: bnd['bottom'].append((ci, u, v))
-            else: bnd['wall'].append((ci, u, v))
+            elif bodies is None: bnd['wall'].append((ci, u, v))
+            else:
+                nearest = np.argmin([_segment_distance(mx[None], bodies[n])[0] for n in walls])
+                bnd[walls[nearest]].append((ci, u, v))
         else:
             raise RuntimeError(f"edge with {len(lst)} cells")
     internal.sort(key=lambda t: (t[0], t[1]))
@@ -1045,17 +1099,31 @@ def write_polymesh(case, P, cells, box, dz):
     for c1, c2, u, v in internal:
         faces.append([u, v, v + npt, u + npt]); owner.append(c1); neigh.append(c2)
     patches = []
-    for name in ['wall', 'inlet', 'outlet', 'top', 'bottom']:
+    def add_patch(name, ptype, edges):
         start = len(faces)
-        for ci, u, v in bnd[name]:
+        for ci, u, v in edges:
             faces.append([u, v, v + npt, u + npt]); owner.append(ci)
-        patches.append((name, 'wall' if name == 'wall' else 'patch', start, len(faces) - start))
-    start = len(faces)
-    for ci, c in enumerate(cells):
-        faces.append(list(reversed(c))); owner.append(ci)
-    for ci, c in enumerate(cells):
-        faces.append([q + npt for q in c]); owner.append(ci)
-    patches.append(('frontAndBack', 'empty', start, len(faces) - start))
+        patches.append((name, ptype, start, len(faces) - start))
+    def add_sides():
+        start = len(faces)
+        for ci, c in enumerate(cells):
+            faces.append(list(reversed(c))); owner.append(ci)
+        for ci, c in enumerate(cells):
+            faces.append([q + npt for q in c]); owner.append(ci)
+        name = 'frontAndBack' if sides == 'empty' else 'sym'
+        patches.append((name, sides, start, len(faces) - start))
+    for name in walls:
+        add_patch(name, 'wall', bnd[name])
+    if farfield is None:
+        for name in far:
+            add_patch(name, 'patch', bnd[name])
+        add_sides()
+    else:
+        # merged far field goes last, boundary faces in their edge order
+        add_sides()
+        merged = {e for name in far for e in bnd[name]}
+        add_patch(farfield, 'patch', [(ls[0][0], ls[0][1], ls[0][2]) for ls in edge_cells.values()
+                                      if len(ls) == 1 and ls[0] in merged])
     d = os.path.join(case, 'constant', 'polyMesh'); os.makedirs(d, exist_ok=True)
     def hdr(cls, obj, note=None):
         s = "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class %s;\n" % cls
@@ -1081,6 +1149,7 @@ def write_polymesh(case, P, cells, box, dz):
         for name, typ, st, n in patches:
             f.write(f"    {name}\n    {{\n        type {typ};\n        nFaces {n};\n        startFace {st};\n    }}\n")
         f.write(")\n")
+    return walls
 
 def _split_polygon(P, c):
     """convex polygon (possibly with collinear hanging vertices) -> triangles/quads for element-based solvers.
@@ -1140,7 +1209,7 @@ def write_su2(path, P, cells, box, wall_name='wall', far_name='farfield'):
     ntri = sum(1 for e in elems if len(e) == 3)
     return dict(n_elem=len(elems), n_tri=ntri, n_quad=len(elems) - ntri, n_wall_edges=len(wall), n_far_edges=len(far))
 
-def write_system(case):
+def write_system(case, walls=('wall',)):
     d = os.path.join(case, 'system'); os.makedirs(d, exist_ok=True)
     H = lambda cls, obj: "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class %s;\n    object %s;\n}\n" % (cls, obj)
     open(os.path.join(d, 'controlDict'), 'w').write(H('dictionary', 'controlDict') + """
@@ -1150,7 +1219,7 @@ writeControl timeStep; writeInterval 500; purgeWrite 1; writeFormat ascii; write
 functions
 {
     yPlus1 { type yPlus; libs (fieldFunctionObjects); writeControl writeTime; }
-    forces1 { type forceCoeffs; libs (forces); patches (wall); rho rhoInf; rhoInf 1; CofR (0.25 0 0); liftDir (0 1 0); dragDir (1 0 0); pitchAxis (0 0 1); magUInf 1; lRef 1; Aref 0.1; writeControl timeStep; writeInterval 1; log false; }
+    forces1 { type forceCoeffs; libs (forces); patches (""" + " ".join(walls) + """); rho rhoInf; rhoInf 1; CofR (0.25 0 0); liftDir (0 1 0); dragDir (1 0 0); pitchAxis (0 0 1); magUInf 1; lRef 1; Aref 0.1; writeControl timeStep; writeInterval 1; log false; }
 }
 """)
     open(os.path.join(d, 'fvSchemes'), 'w').write(H('dictionary', 'fvSchemes') + """
@@ -1207,7 +1276,14 @@ if __name__ == '__main__':
     ap.add_argument('--wake-h', dest='wake_h', type=float, default=None); ap.add_argument('--wake-growth', dest='wake_growth', type=float, default=0.02)
     ap.add_argument('--wake-src-xmin', dest='wake_src_xmin', type=float, default=None)
     ap.add_argument('--su2', action='store_true', help='also write native SU2 mesh (mesh.su2)')
+    ap.add_argument('--bounds', type=float, nargs=4, metavar=('XMIN', 'XMAX', 'YMIN', 'YMAX'),
+                    help='rectangular domain tiled by square roots of side --domain')
+    ap.add_argument('--body-patches', dest='body_patches', action='store_true', help='one wall patch per named body')
+    ap.add_argument('--farfield-patch', dest='farfield_patch', help='merge inlet/outlet/top/bottom under this name')
+    ap.add_argument('--sides', choices=['empty', 'symmetry'], default='empty')
     args = ap.parse_args()
+    if args.body_patches and '=' not in args.geom: ap.error('--body-patches needs --geom name=file,...')
+    if args.su2 and (args.body_patches or args.farfield_patch): ap.error('--su2 keeps the single wall/farfield markers')
     if args.wake_h is None: args.wake_h = 2 * args.hwall
     info = build(args)
     print(json.dumps(info, indent=1))
