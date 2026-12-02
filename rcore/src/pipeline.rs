@@ -65,11 +65,28 @@ pub struct MeshSpec {
     pub fan_bend: bool,
     /// wall-defined sub-spokes in sharp-edge fans with sectors wider than this many degrees (`fanrefine`); `None` = off
     pub fan_refine: Option<f64>,
+    /// hold the open rim of the shell in the plane y = `root_plane` (`halfplane`); nodes within `root_tol` of it belong to the rim
+    pub root_plane: Option<f64>,
+    pub root_tol: f64,
+    /// drop the layer-mesh cells that start on or beyond this corner (`halfplane::drop_outside`)
+    pub box_max: Option<[f64; 3]>,
+    /// local surface sizes (`zones`)
+    pub zones: crate::zones::Zones,
+    /// `layerfix::untangle` rings
+    pub untangle_rings: usize,
+    /// `layerfix::relax_first_height` step, maximum and rounds
+    pub relax_step: f64,
+    pub relax_max: f64,
+    pub relax_rounds: usize,
+    /// merge invalid layer cells; `None` follows `relax_first`
+    pub merge: Option<bool>,
+    pub merge_cap: u32,
+    pub merge_passes: usize,
 }
 
 impl Default for MeshSpec {
     fn default() -> Self {
-        MeshSpec { origin: [0.0; 3], size: 1.0, lmax: 6, h_surf: 0.0, grade: 0.2, h_max: f64::INFINITY, delta: -1.0, mode: SignMode::Dexel, opt: Options::default(), nlayers: 0, dy0: -1.0, growth: 1.25, snap: 0.4, repair_sj: 0.05, features: false, cont: 0, cont_rings: 3, zip: false, columns: Columns::Harmonic, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, layer_untangle: false, relax_first: false, smooth: -1, write_foam: true, write_su2: true, write_shell_quads: false, curvature: false, curv: CurvOptions::default(), extra_levels: 3, grade_z: None, grade_fac: 0.5, edge_refine: None, fan_split: None, fan_align: (false, false), fan_bend: false, fan_refine: None }
+        MeshSpec { origin: [0.0; 3], size: 1.0, lmax: 6, h_surf: 0.0, grade: 0.2, h_max: f64::INFINITY, delta: -1.0, mode: SignMode::Dexel, opt: Options::default(), nlayers: 0, dy0: -1.0, growth: 1.25, snap: 0.4, repair_sj: 0.05, features: false, cont: 0, cont_rings: 3, zip: false, columns: Columns::Harmonic, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, layer_untangle: false, relax_first: false, smooth: -1, write_foam: true, write_su2: true, write_shell_quads: false, curvature: false, curv: CurvOptions::default(), extra_levels: 3, grade_z: None, grade_fac: 0.5, edge_refine: None, fan_split: None, fan_align: (false, false), fan_bend: false, fan_refine: None, root_plane: None, root_tol: 0.03, box_max: None, zones: Default::default(), untangle_rings: 2, relax_step: 3.0, relax_max: 1000.0, relax_rounds: 8, merge: None, merge_cap: 6, merge_passes: 4 }
     }
 }
 
@@ -186,6 +203,10 @@ pub fn run_with(tris: &[Tri], spec: &MeshSpec, out: &Path, geom: Option<&crate::
         lvl = lvl.max(spec.lmax + ((cs / hmin).log2().ceil().max(0.0) as u8).min(spec.extra_levels));
         sf.tri_h = Some(th);
     }
+    if let Some(hmin) = crate::zones::apply(&spec.zones, tris, h_surf, if spec.feature_angle > 0.0 { spec.feature_angle } else { 25.0 }, &mut sf.tri_h) {
+        let cs = spec.size / (1u64 << spec.lmax) as f64;
+        lvl = lvl.max(spec.lmax + (((cs / hmin).log2() - 1e-9).ceil().max(0.0) as u8).min(spec.extra_levels));
+    }
     let t_sizing = t0.elapsed().as_secs_f64();
     let oc = Octree::build_clipped(tris, spec.origin, spec.size, lvl, &sf, 0, spec.mode, Clip::Shell { delta });
     let t_octree = t0.elapsed().as_secs_f64();
@@ -193,6 +214,7 @@ pub fn run_with(tris: &[Tri], spec: &MeshSpec, out: &Path, geom: Option<&crate::
 
     let t = Instant::now();
     let mut hc = hexcore::build(&oc, tris, &opt);
+    let held = spec.root_plane.map(|y0| crate::halfplane::hold_core(&mut hc, y0, spec.root_tol));
     if (spec.fan_align.0 || spec.fan_align.1) && nlayers > 0 {
         let ang = if spec.feature_angle > 0.0 { spec.feature_angle } else { 60.0 };
         let fa = crate::fanalign::align_fans(&mut hc, tris, ang, spec.fan_align.0, spec.fan_align.1);
@@ -217,22 +239,34 @@ pub fn run_with(tris: &[Tri], spec: &MeshSpec, out: &Path, geom: Option<&crate::
             let bvh = crate::bvh::Bvh::new(tris);
             let ang = if spec.feature_angle > 0.0 { spec.feature_angle } else { 25.0 };
             let wn = crate::wallnormal::WallNormals::new(tris, ang);
-            Some(crate::layerfix::untangle(&hc, l, &bvh, &wn, 2, 200_000))
+            Some(crate::layerfix::untangle(&hc, l, &bvh, &wn, spec.untangle_rings, 200_000))
         }
         _ => None,
     };
     let relax = match lm.as_mut() {
-        Some(l) if spec.relax_first => Some(crate::layerfix::relax_first_height(&hc, l, 3.0, 1000.0, 8)),
+        Some(l) if spec.relax_first => Some(crate::layerfix::relax_first_height(&hc, l, spec.relax_step, spec.relax_max, spec.relax_rounds)),
         _ => None,
     };
     // last: cells still invalid are merged with a neighbour (local layer termination); changes cell ids
     let merged = match lm.as_mut() {
-        Some(l) if spec.relax_first => Some(crate::layerfix::merge_invalid_layer_cells(l, 6, 4)),
+        Some(l) if spec.merge.unwrap_or(spec.relax_first) => Some(crate::layerfix::merge_invalid_layer_cells(l, spec.merge_cap, spec.merge_passes)),
         _ => None,
     };
     if let (Some(l), Some(md)) = (lm.as_mut(), spec.fan_refine) {
         let fr = crate::fanrefine::refine_fans(&hc, l, md);
         eprintln!("fan_refine {}", fr.json());
+    }
+    // half domain, last: retag and flatten the root rim, then drop the cells outside the box
+    let mut dropped = 0;
+    if let Some(l) = lm.as_mut() {
+        if spec.root_plane.is_some() || spec.box_max.is_some() {
+            let (core_nodes, core_move) = held.unwrap_or((0, 0.0));
+            let (nodes, faces, moved) = spec.root_plane.map_or((0, 0, 0.0), |y0| crate::halfplane::hold_mesh(&mut l.mesh, y0, spec.root_tol));
+            dropped = spec.box_max.map_or(0, |max| crate::halfplane::drop_outside(&mut l.mesh, max));
+            let plane = spec.root_plane.map_or("null".to_string(), |y| y.to_string());
+            std::fs::create_dir_all(out).map_err(io)?;
+            std::fs::write(out.join("root-hold.json"), format!("{{\"core_nodes\": {core_nodes}, \"nodes\": {nodes}, \"lateral_faces\": {faces}, \"largest_move\": {:e}, \"layer_largest_move\": {moved:e}, \"core_largest_move\": {core_move:e}, \"cells_beyond_box_dropped_uncut\": {dropped}, \"plane_y\": {plane}}}\n", moved.max(core_move))).map_err(io)?;
+        }
     }
     let t_layers = t.elapsed().as_secs_f64();
     let (m, s) = (lm.as_ref().map_or(&hc.mesh, |l| &l.mesh), &hc.stats);
@@ -262,7 +296,7 @@ pub fn run_with(tris: &[Tri], spec: &MeshSpec, out: &Path, geom: Option<&crate::
     let t_foam = t.elapsed().as_secs_f64();
     let t = Instant::now();
     let lbad: &[([f64; 3], usize, f64)] = lm.as_ref().map_or(&[], |l| &l.stats.bad_cells);
-    let mesh = crate::report::analyze_mesh(m, &crate::report::Locate { tris, geom, h_surf, delta, nlayers, growth: lm.as_ref().map_or(growth, |l| 0.5 * (l.stats.growth_min + l.stats.growth_max)), n_core: s.core_cells, n_pillow: s.pillow_hexes, layer_bad: lbad, cell_layer: lm.as_ref().map_or(&[], |l| &l.cell_layer) });
+    let mesh = crate::report::analyze_mesh(m, &crate::report::Locate { tris, geom, h_surf, delta, nlayers, growth: lm.as_ref().map_or(growth, |l| 0.5 * (l.stats.growth_min + l.stats.growth_max)), n_core: s.core_cells.saturating_sub(dropped), n_pillow: s.pillow_hexes, layer_bad: lbad, cell_layer: lm.as_ref().map_or(&[], |l| &l.cell_layer) });
     if spec.write_foam {
         crate::report::write_cellset(out, &mesh.bad_cells).map_err(io)?;
     }
