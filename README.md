@@ -34,6 +34,9 @@ Fork of [Syphonicc/mantle](https://github.com/Syphonicc/mantle) (Apache-2.0). Al
   per body, merged far-field patch, symmetry sides. Tests: `proto2d/test_sfhm2d_v8.py`.
 - **3D** (`rcore`): half-domain meshing (`--root-plane`, `--box-max`), explicit octree placement, sizing options,
   local refinement zones and `--x-NAME` study settings. Regression script: `rcore/tests/compare_half_wing.py`.
+- **Root rim fans** (`rcore`, with `--root-plane`): the layer columns on the open root edge keep their own wall nodes, so a
+  round smaller than the shell offset (e.g. a rounded trailing edge) stays round in the symmetry plane instead of collapsing
+  into a point. `--x-root-fans merge` restores the previous output. Test: `halfplane::tests`.
 
 ## Highlights
 

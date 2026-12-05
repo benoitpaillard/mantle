@@ -72,3 +72,70 @@ pub fn drop_outside(m: &mut CutMesh, max: [f64; 3]) -> usize {
     m.update_volume_stats();
     dropped
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::dexel::Tri;
+    use crate::pipeline::{run, MeshSpec};
+
+    /// Elliptic cylinder x = a cos t, z = b sin t for y in [0, l], capped at y = l and open at y = 0 (a half-domain body). The ends of the
+    /// ellipse have a radius b^2 / a, much smaller than the shell offset: a thin section with a rounded trailing edge.
+    fn half_ellipse(a: f64, b: f64, l: f64, m: usize, k: usize) -> Vec<Tri> {
+        let p = |i: usize, j: usize| {
+            let t = 2.0 * std::f64::consts::PI * (i % m) as f64 / m as f64;
+            [a * t.cos(), l * j as f64 / k as f64, b * t.sin()]
+        };
+        let mut tris = Vec::new();
+        for i in 0..m {
+            for j in 0..k {
+                // outward normals
+                tris.push([p(i, j), p(i, j + 1), p(i + 1, j + 1)]);
+                tris.push([p(i, j), p(i + 1, j + 1), p(i + 1, j)]);
+            }
+            tris.push([p(i, k), [0.0, l, 0.0], p(i + 1, k)]);
+        }
+        tris
+    }
+
+    fn stat(json: &str, key: &str) -> f64 {
+        let at = json.find(&format!("\"{key}\": ")).unwrap_or_else(|| panic!("{key} missing")) + key.len() + 4;
+        json[at..].split(|c: char| c == ',' || c == '}').next().unwrap().trim().parse().unwrap()
+    }
+
+    #[test]
+    fn root_rim_fans_keep_their_wall_nodes() {
+        // end radius 0.1^2 / 1 = 0.01, shell spacing ~0.1: the rim feet around each end are ~0.01 apart (< snap 0.4 x 0.1)
+        let tris = half_ellipse(1.0, 0.1, 1.2, 128, 12);
+        let base = MeshSpec {
+            origin: [-1.6, 0.0, -1.6],
+            size: 3.2,
+            lmax: 5,
+            h_surf: 0.1,
+            delta: 0.08,
+            nlayers: 4,
+            dy0: 0.008,
+            growth: 1.2,
+            feature_angle: 60.0,
+            edge_nodes: true,
+            phong: true,
+            relax_first: true,
+            root_plane: Some(0.0),
+            root_tol: 0.01,
+            box_max: Some([1.6, 1.6, 1.6]),
+            write_foam: false,
+            write_su2: false,
+            ..MeshSpec::default()
+        };
+        let dir = std::env::temp_dir().join(format!("mantle_root_fans_{}", std::process::id()));
+        let old = run(&tris, &MeshSpec { root_fans_merge: true, ..base.clone() }, &dir.join("merge")).unwrap();
+        let new = run(&tris, &base, &dir.join("split")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let rim = stat(&new.json, "root_rim_cols");
+        let (m_old, m_new) = (stat(&old.json, "root_rim_merged_cols"), stat(&new.json, "root_rim_merged_cols"));
+        assert!(rim > 0.0 && stat(&old.json, "root_rim_cols") == rim);
+        // the old merge collapses the rim fans around both ends into single wall nodes; with the fix the rim columns keep their own
+        assert!(m_old >= 4.0, "rim columns sharing a wall node before the fix: {m_old} of {rim}");
+        assert_eq!(m_new, 0.0, "rim columns sharing a wall node: {m_new} (before the fix {m_old}) of {rim}");
+        assert_eq!(new.nonpositive_cells, 0, "{}", new.json);
+    }
+}

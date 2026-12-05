@@ -57,6 +57,12 @@ pub struct FootStats {
 
 impl WallNormals {
     pub fn new(tris: &[Tri], crease_deg: f64) -> WallNormals {
+        Self::new_with_plane(tris, crease_deg, None)
+    }
+
+    /// As `new`, but an open edge whose two ends lie within `tol` of the plane y = `y0` is smooth, not sharp: the open root of a half-domain
+    /// body is held in that (symmetry) plane, and the columns there get Phong feet like their neighbours.
+    pub fn new_with_plane(tris: &[Tri], crease_deg: f64, plane: Option<(f64, f64)>) -> WallNormals {
         let fnrm: Vec<V3> = tris.iter().map(|t| unit(cross(sub(t[1], t[0]), sub(t[2], t[0])))).collect();
         let key = |p: V3| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
         let mut at: HashMap<[u64; 3], Vec<(u32, f64)>> = HashMap::new();
@@ -113,6 +119,9 @@ impl WallNormals {
                 std::array::from_fn(|c| {
                     let (a, b) = (key(t[c]), key(t[(c + 1) % 3]));
                     let inc = &emap[&if a < b { (a, b) } else { (b, a) }];
+                    if inc.len() == 1 && plane.is_some_and(|(y0, tol)| (t[c][1] - y0).abs() <= tol && (t[(c + 1) % 3][1] - y0).abs() <= tol) {
+                        return false;
+                    }
                     inc.len() != 2 || inc.iter().any(|&j| j as usize != i && dot(fnrm[i], fnrm[j as usize]) < cos_c)
                 })
             })
@@ -234,6 +243,22 @@ mod tests {
         let a_edge = 2.0 * std::f64::consts::PI / 24.0;
         let at_edge = near.iter().filter(|p| (ang(**p) - a_edge).abs() < 1e-9).count();
         assert!(at_edge >= 2, "nearest feet collapse onto the facet edge (got {at_edge})");
+    }
+
+    #[test]
+    fn open_edge_in_the_root_plane_is_smooth() {
+        // an open strip in y >= 0: its edge in y = 0 is sharp by default, smooth with the root plane; its far open edge stays sharp
+        let tris = cylinder(1.0, 24, 4).into_iter().map(|t| t.map(|p| [p[0], p[2], p[1]])).collect::<Vec<Tri>>();
+        let root = [1.0, 0.0, 0.0];
+        let far = [1.0, 1.0, 0.0];
+        let bvh = Bvh::new(&tris);
+        let (_, w_root, t_root) = bvh.closest(root);
+        let (_, w_far, t_far) = bvh.closest(far);
+        let plain = WallNormals::new(&tris, 25.0);
+        let held = WallNormals::new_with_plane(&tris, 25.0, Some((0.0, 1e-9)));
+        assert!(plain.near_sharp(t_root, w_root, 1e-9));
+        assert!(!held.near_sharp(t_root, w_root, 1e-9));
+        assert!(held.near_sharp(t_far, w_far, 1e-9));
     }
 
     #[test]

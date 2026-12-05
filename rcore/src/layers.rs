@@ -86,6 +86,10 @@ pub struct LayerOptions {
     /// fan spokes at sharp convex edges leave their edge node in the plane normal to the edge and turn towards their shell vertex over the
     /// first `FAN_BEND` of their length (regular, planar fan near the wall; the spanwise offset of the shell vertex is taken up higher)
     pub fan_bend: bool,
+    /// half domain (`--root-plane`): the root plane `(y0, tol)`. The open root edge of the soup is then smooth for the Phong normals (an open
+    /// edge with both ends within `tol` of the plane is not a crease), and the columns on the open rim of the shell keep their own wall nodes
+    /// (no proximity merge between two free rim columns). None = previous behaviour (also with `--root-plane --x-root-fans merge`)
+    pub root_plane: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -183,6 +187,10 @@ pub struct LayerStats {
     pub wall_tris: usize,
     pub wall_nodes: usize,
     pub merged_wall_nodes: usize,
+    /// columns on the open rim of a half-domain shell (the vertices of open shell edges)
+    pub root_rim_cols: usize,
+    /// rim columns sharing their wall node with other columns
+    pub root_rim_merged_cols: usize,
     pub shell_quads: usize,
     /// cells dropped because their shell quad is degenerate (two columns coincide on the shell) - must be 0
     pub degenerate_quads: usize,
@@ -266,8 +274,8 @@ impl LayerStats {
         let fin = |x: f64| if x.is_finite() { x } else { f64::NAN };
         let (sj_min_hex, sj_min_prism, sj_min_pyramid) = (fin(self.sj_min_hex), fin(self.sj_min_prism), fin(self.sj_min_pyramid));
         format!(
-            "{{\"layers\": {}, \"dy0\": {:e}, \"growth\": {}, \"snap\": {}, \"repair_sj\": {}, \"repair_rounds\": {}, \"repair_merges\": {}, \"columns\": {}, \"layer_cells\": {{\"hex\": {}, \"prism\": {}, \"pyramid\": {}, \"poly\": {}}}, \"wall_faces\": {}, \"wall_tris\": {}, \"wall_nodes\": {}, \"merged_wall_nodes\": {}, \"shell_quads\": {}, \"degenerate_quads\": {}, \"layer_sj_min\": {:e}, \"layer_sj_min_by_type\": {{\"hex\": {:e}, \"prism\": {:e}, \"pyramid\": {:e}}}, \"n_layer_sj_below_0p1\": {}, \"n_layer_sj_below_0p2\": {}, \"n_layer_nonpositive\": {}, \"nonpositive_poly\": {}, \"first_cell_height\": {{\"min\": {:e}, \"median\": {:e}, \"max\": {:e}, \"max_rel_dev_from_dy0\": {:e}}}, \"columns_clamped\": {}, \"growth_used\": [{:.6}, {:.6}], \"column_height\": [{:e}, {:e}], \"stack_err_max\": {:e}, \"column_crossings\": {}, \"orient_mismatch\": {}, \"layer_nonmanifold\": {}, \"columns_mode\": \"{}\", \"n_cols\": {}, \"n_fallback_cols\": {}, \"n_curved_cols\": {}, \"n_straight_merged_cols\": {}, \"path_ratio_max\": {:.4}, \"first_dist\": {{\"min\": {:e}, \"median\": {:e}, \"max\": {:e}, \"merged_min\": {:e}, \"merged_max\": {:e}, \"n_off_10pct\": {}, \"n_off_10pct_merged\": {}}}, \"laplace\": {}, \"smooth_moves\": {}, \"bad_cells\": [{}], \"n_bad_pyr\": {}, \"pass0_nonpositive\": {}, \"prepolish_nonpositive\": {}, \"features\": {}, \"feat_corner_cols\": {}, \"feat_curve_cols\": {}, \"edge_cols\": {}, \"edge_nodes\": {}, \"edge_violations\": {}, \"edge_bad_patterns\": {}, \"edge_cross_moves\": {}, \"cont_cols\": {}, \"zip_pairs\": {}, \"zip_levels\": {:?}, \"t_layers\": {:.3}}}",
-            self.layers, self.dy0, self.growth, self.snap, self.repair_sj, self.repair_rounds, self.repair_merges, self.columns, self.hex, self.prism, self.pyramid, self.poly, self.wall_faces, self.wall_tris, self.wall_nodes, self.merged_wall_nodes, self.shell_quads, self.degenerate_quads, self.sj_min, sj_min_hex, sj_min_prism, sj_min_pyramid, self.n_below_0p1, self.n_below_0p2, self.n_nonpositive, self.nonpositive_poly, self.first_min, self.first_median, self.first_max, self.first_rel_dev_max, self.columns_clamped, self.growth_min, self.growth_max, self.height_min, self.height_max, self.stack_err_max, self.column_crossings, self.orient_mismatch, self.nonmanifold, if self.harmonic { "harmonic" } else { "nearest" }, self.columns, self.n_fallback_cols, self.n_curved_cols, self.n_straight_merged_cols, self.path_ratio_max, fin(self.first_dist_min), fin(self.first_dist_median), fin(self.first_dist_max), fin(self.first_dist_merged_min), fin(self.first_dist_merged_max), self.first_dist_off10, self.first_dist_off10_merged, self.laplace.as_ref().map_or("null".to_string(), |h| h.json()), self.smooth_moves, self.bad_cells.iter().map(|(w, k, sj)| format!("[{:.4}, {:.4}, {:.4}, {}, {:.3}]", w[0], w[1], w[2], k, sj)).collect::<Vec<_>>().join(", "), self.n_bad_pyr, self.pass0_nonpos, self.prepolish_nonpos, self.feat.json(), self.feat_corner_cols, self.feat_curve_cols, self.edge_cols, self.edge_node_count, self.edge_violations, self.edge_bad_patterns, self.edge_cross_moves, self.cont_cols, self.zip_pairs, self.zip_levels, self.t_layers
+            "{{\"layers\": {}, \"dy0\": {:e}, \"growth\": {}, \"snap\": {}, \"repair_sj\": {}, \"repair_rounds\": {}, \"repair_merges\": {}, \"columns\": {}, \"layer_cells\": {{\"hex\": {}, \"prism\": {}, \"pyramid\": {}, \"poly\": {}}}, \"wall_faces\": {}, \"wall_tris\": {}, \"wall_nodes\": {}, \"merged_wall_nodes\": {}, \"shell_quads\": {}, \"degenerate_quads\": {}, \"layer_sj_min\": {:e}, \"layer_sj_min_by_type\": {{\"hex\": {:e}, \"prism\": {:e}, \"pyramid\": {:e}}}, \"n_layer_sj_below_0p1\": {}, \"n_layer_sj_below_0p2\": {}, \"n_layer_nonpositive\": {}, \"nonpositive_poly\": {}, \"first_cell_height\": {{\"min\": {:e}, \"median\": {:e}, \"max\": {:e}, \"max_rel_dev_from_dy0\": {:e}}}, \"columns_clamped\": {}, \"growth_used\": [{:.6}, {:.6}], \"column_height\": [{:e}, {:e}], \"stack_err_max\": {:e}, \"column_crossings\": {}, \"orient_mismatch\": {}, \"layer_nonmanifold\": {}, \"columns_mode\": \"{}\", \"n_cols\": {}, \"n_fallback_cols\": {}, \"n_curved_cols\": {}, \"n_straight_merged_cols\": {}, \"path_ratio_max\": {:.4}, \"first_dist\": {{\"min\": {:e}, \"median\": {:e}, \"max\": {:e}, \"merged_min\": {:e}, \"merged_max\": {:e}, \"n_off_10pct\": {}, \"n_off_10pct_merged\": {}}}, \"laplace\": {}, \"smooth_moves\": {}, \"bad_cells\": [{}], \"n_bad_pyr\": {}, \"pass0_nonpositive\": {}, \"prepolish_nonpositive\": {}, \"features\": {}, \"feat_corner_cols\": {}, \"feat_curve_cols\": {}, \"edge_cols\": {}, \"edge_nodes\": {}, \"edge_violations\": {}, \"edge_bad_patterns\": {}, \"edge_cross_moves\": {}, \"cont_cols\": {}, \"zip_pairs\": {}, \"zip_levels\": {:?}, \"root_rim_cols\": {}, \"root_rim_merged_cols\": {}, \"t_layers\": {:.3}}}",
+            self.layers, self.dy0, self.growth, self.snap, self.repair_sj, self.repair_rounds, self.repair_merges, self.columns, self.hex, self.prism, self.pyramid, self.poly, self.wall_faces, self.wall_tris, self.wall_nodes, self.merged_wall_nodes, self.shell_quads, self.degenerate_quads, self.sj_min, sj_min_hex, sj_min_prism, sj_min_pyramid, self.n_below_0p1, self.n_below_0p2, self.n_nonpositive, self.nonpositive_poly, self.first_min, self.first_median, self.first_max, self.first_rel_dev_max, self.columns_clamped, self.growth_min, self.growth_max, self.height_min, self.height_max, self.stack_err_max, self.column_crossings, self.orient_mismatch, self.nonmanifold, if self.harmonic { "harmonic" } else { "nearest" }, self.columns, self.n_fallback_cols, self.n_curved_cols, self.n_straight_merged_cols, self.path_ratio_max, fin(self.first_dist_min), fin(self.first_dist_median), fin(self.first_dist_max), fin(self.first_dist_merged_min), fin(self.first_dist_merged_max), self.first_dist_off10, self.first_dist_off10_merged, self.laplace.as_ref().map_or("null".to_string(), |h| h.json()), self.smooth_moves, self.bad_cells.iter().map(|(w, k, sj)| format!("[{:.4}, {:.4}, {:.4}, {}, {:.3}]", w[0], w[1], w[2], k, sj)).collect::<Vec<_>>().join(", "), self.n_bad_pyr, self.pass0_nonpos, self.prepolish_nonpos, self.feat.json(), self.feat_corner_cols, self.feat_curve_cols, self.edge_cols, self.edge_node_count, self.edge_violations, self.edge_bad_patterns, self.edge_cross_moves, self.cont_cols, self.zip_pairs, self.zip_levels, self.root_rim_cols, self.root_rim_merged_cols, self.t_layers
         )
         .replace("NaN", "null")
         .replacen('{', &format!("{{\"band\": {{\"polys\": {}, \"cells\": {}, \"nonpositive\": {}, \"station_cols\": {}}}, ", self.band_polys, self.band_cells, self.band_nonpos, self.station_cols), 1)
@@ -980,7 +988,7 @@ fn harmonic_traces(hc: &HexCore, tris: &[Tri], bvh: &Bvh, opt: &LayerOptions) ->
     let mut st = h.stats.clone();
     if opt.phong {
         let ang = if opt.feature_angle > 0.0 { opt.feature_angle } else { 25.0 };
-        let wn = crate::wallnormal::WallNormals::new(tris, ang);
+        let wn = crate::wallnormal::WallNormals::new_with_plane(tris, ang, opt.root_plane);
         // band: a quarter grid cell (below it the streamline is the nearest-point segment to the wall)
         let db = 0.25 * h.hg;
         let res = par_map(&tr, |t| phong_tail(t, bvh, &wn, db));
@@ -2091,6 +2099,31 @@ fn build_pass(hc: &HexCore, bvh: &Bvh, opt: &LayerOptions, forced: &[(u32, u32)]
     }
     // all shell face loops: quads, then the band polygons
     let loops: Vec<Vec<u32>> = sh.quads.iter().map(|q| q.to_vec()).chain(sh.polys.iter().cloned()).collect();
+    // Half domain: the vertices of open shell edges (the rim held in the root plane by `halfplane::hold_core`). Around a round smaller than the
+    // shell offset their feet are much closer together than the shell spacing (a 0.28 mm rounded trailing edge under a 0.5 mm shell: ~0.07 mm),
+    // so the snap merge below joined a whole rim fan into one wall node and the root profile ended in a point. Free rim columns keep their own
+    // nodes (exactly coincident feet and fans of one edge node still merge); a single rim column keeps its nearest-point foot on the root edge.
+    let rim: Vec<bool> = {
+        let mut r = vec![false; nv];
+        {
+            let mut cnt: Map<(u32, u32), u32> = Map::default();
+            for q in &loops {
+                for t in 0..q.len() {
+                    let (a, b) = (q[t], q[(t + 1) % q.len()]);
+                    *cnt.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                }
+            }
+            for (&(a, b), &c) in cnt.iter() {
+                if c == 1 {
+                    r[a as usize] = true;
+                    r[b as usize] = true;
+                }
+            }
+        }
+        r
+    };
+    st.root_rim_cols = rim.iter().filter(|&&b| b).count();
+    let split_rim = opt.root_plane.is_some();
     {
         let mut seen: Map<(u32, u32), ()> = Map::default();
         for q in &loops {
@@ -2107,6 +2140,10 @@ fn build_pass(hc: &HexCore, bvh: &Bvh, opt: &LayerOptions, forced: &[(u32, u32)]
                 }
                 // two Phong feet are spread like feet on the smooth wall: converging feet on a round nose are not a fan
                 if opt.phong && traces.get(pa).is_some_and(|t| t.phong) && traces.get(pb).is_some_and(|t| t.phong) {
+                    continue;
+                }
+                // two free columns of the half-domain rim: no proximity merge (see `rim`)
+                if split_rim && rim[pa] && rim[pb] && eid[pa] == NONE && eid[pb] == NONE {
                     continue;
                 }
                 if norm(sub(cols[pa].w, cols[pb].w)) <= lim {
@@ -2182,7 +2219,7 @@ fn build_pass(hc: &HexCore, bvh: &Bvh, opt: &LayerOptions, forced: &[(u32, u32)]
     }
     for m in &members {
         if m.len() == 1 {
-            let t = traces.get(m[0] as usize).filter(|t| t.code == 0 && !fixed[m[0] as usize] && !own_foot[m[0] as usize]);
+            let t = traces.get(m[0] as usize).filter(|t| t.code == 0 && !fixed[m[0] as usize] && !own_foot[m[0] as usize] && !(split_rim && rim[m[0] as usize]));
             wnodes.push(t.map_or(cols[m[0] as usize].w, |t| *t.path.last().unwrap()));
         } else if let Some(&i) = m.iter().find(|&&i| eid[i as usize] != NONE) {
             // a fan on a feature curve: the node of the curve discretisation
@@ -2222,6 +2259,7 @@ fn build_pass(hc: &HexCore, bvh: &Bvh, opt: &LayerOptions, forced: &[(u32, u32)]
     }
     st.wall_nodes = wnodes.len();
     st.merged_wall_nodes = nv - wnodes.len();
+    st.root_rim_merged_cols = (0..nv).filter(|&i| rim[i] && members[wid[i] as usize].len() > 1).count();
 
     let np0 = base.points.len() as u32;
     let nw = wnodes.len() as u32;
@@ -3479,7 +3517,7 @@ mod tests {
         let (hc, delta) = core(&tris, -1.5, 3.2, 6);
         let (nl, r) = (8usize, 1.2);
         let dy0 = fit_dy0(delta, nl, r);
-        let lm = build(&hc, &tris, &LayerOptions { features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Nearest, smooth_sweeps: 0, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
+        let lm = build(&hc, &tris, &LayerOptions { root_plane: None, features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Nearest, smooth_sweeps: 0, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
         let (s, m) = (&lm.stats, &lm.mesh);
         println!("layers: {}", s.json());
         assert_eq!(s.n_nonpositive, 0);
@@ -3545,7 +3583,7 @@ mod tests {
         let (hc, delta) = core(&tris, -1.0, 2.0, 5);
         let (nl, r) = (6usize, 1.2);
         let dy0 = fit_dy0(delta, nl, r);
-        let lm = build(&hc, &tris, &LayerOptions { features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Harmonic, smooth_sweeps: 25, hg_k: 8.0, feature_angle: 25.0, edge_nodes: true, phong: false, fan_bend: false });
+        let lm = build(&hc, &tris, &LayerOptions { root_plane: None, features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Harmonic, smooth_sweeps: 25, hg_k: 8.0, feature_angle: 25.0, edge_nodes: true, phong: false, fan_bend: false });
         let (s, m) = (&lm.stats, &lm.mesh);
         assert!(s.edge_cols > 0 && s.edge_node_count > 0, "no columns on the cube edges");
         assert_eq!(s.edge_violations, 0, "non-consecutive edge nodes");
@@ -3562,7 +3600,7 @@ mod tests {
         let (hc, delta) = core(&tris, -1.0, 2.0, 5);
         let (nl, r) = (6usize, 1.2);
         let dy0 = fit_dy0(delta, nl, r);
-        let lm = build(&hc, &tris, &LayerOptions { features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Nearest, smooth_sweeps: 0, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
+        let lm = build(&hc, &tris, &LayerOptions { root_plane: None, features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Nearest, smooth_sweeps: 0, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
         let (s, m) = (&lm.stats, &lm.mesh);
         println!("layers cube: {}", s.json());
         assert!(s.prism > 0 && s.pyramid > 0, "no wedges / pyramids at the cube edges / corners");
@@ -3706,7 +3744,7 @@ mod tests {
         let (hc, _) = core(&tris, -1.0, 2.0, 6);
         let (nl, r) = (8usize, 1.25);
         let dy0 = fit_dy0(4.0 * 2.0 / 64.0, nl, r);
-        let lm = build(&hc, &tris, &LayerOptions { features: true, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Harmonic, smooth_sweeps: 25, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
+        let lm = build(&hc, &tris, &LayerOptions { root_plane: None, features: true, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Harmonic, smooth_sweeps: 25, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
         let s = &lm.stats;
         println!("cross features: {}", s.json());
         assert_eq!(s.feat.mixed_corners, 8);
@@ -3719,7 +3757,7 @@ mod tests {
         let (hc, delta) = core(tris, org, size, l);
         let r = 1.25;
         let dy0 = fit_dy0(delta, nl, r);
-        let lm = build(&hc, tris, &LayerOptions { features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Harmonic, smooth_sweeps: 25, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
+        let lm = build(&hc, tris, &LayerOptions { root_plane: None, features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: Columns::Harmonic, smooth_sweeps: 25, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
         (lm, hc, dy0)
     }
 
@@ -3750,7 +3788,7 @@ mod tests {
         let (nl, r) = (8usize, 1.25);
         let delta = 4.0 * 2.0 / 64.0;
         let dy0 = fit_dy0(delta, nl, r);
-        let mk = |c| build(&hc, &tris, &LayerOptions { features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: c, smooth_sweeps: if c == Columns::Harmonic { 25 } else { 0 }, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
+        let mk = |c| build(&hc, &tris, &LayerOptions { root_plane: None, features: false, cont: 0, cont_rings: 3, zip: false, n: nl, dy0, growth: r, snap: 0.4, repair_sj: 0.05, columns: c, smooth_sweeps: if c == Columns::Harmonic { 25 } else { 0 }, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, fan_bend: false });
         let (hm, nr) = (mk(Columns::Harmonic), mk(Columns::Nearest));
         println!("cross nearest : {}", nr.stats.json());
         println!("cross harmonic: {}", hm.stats.json());
