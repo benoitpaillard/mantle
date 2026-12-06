@@ -29,6 +29,7 @@ consistently oriented (outward normals) surface; units are kept.
 | `sphere.stl` | sphere, R 0.5, 1,944 triangles | deliberately coarse tessellation |
 | `box.stl` | box 1 x 0.6 x 0.4, 12 triangles | sharp edges and corners (layer fans) |
 | `oneram6_full.stl` | ONERA M6 wing, 11,280 triangles | mirrored to full span from the SU2 test case (`proto2d/m6_extract_v1.py`) |
+| `foil_half_rounded_te.stl` | hydrofoil front-wing half, 9,313 triangles | open root at y = 0 (half domain: `--root-plane 0`), span 0.26 m, root chord 75 mm, trailing edge rounded to r ~0.28 mm, rounded tip; before / after of the root rim fix: `rcore/tests/compare_root_fans.py` |
 
 ## What you get in CASE_DIR
 

@@ -36,7 +36,8 @@ Fork of [Syphonicc/mantle](https://github.com/Syphonicc/mantle) (Apache-2.0). Al
   local refinement zones and `--x-NAME` study settings. Regression script: `rcore/tests/compare_half_wing.py`.
 - **Root rim fans** (`rcore`, with `--root-plane`): the layer columns on the open root edge keep their own wall nodes, so a
   round smaller than the shell offset (e.g. a rounded trailing edge) stays round in the symmetry plane instead of collapsing
-  into a point. `--x-root-fans merge` restores the previous output. Test: `halfplane::tests`.
+  into a point. `--x-root-fans merge` restores the previous output. Tests: `halfplane::tests`; before / after on a hydrofoil
+  half wing (`examples/foil_half_rounded_te.stl`): `rcore/tests/compare_root_fans.py`.
 
 ## Highlights
 
