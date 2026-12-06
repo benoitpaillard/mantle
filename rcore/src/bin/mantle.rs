@@ -498,6 +498,7 @@ fn study(s: &mut MeshSpec, name: &str, value: &str) -> Result<(), String> {
         "feature-r" => s.zones.feature_r = num()?,
         "tip-h" => s.zones.tip_h = Some(num()?),
         "tip-y" => s.zones.tip_y = Some(num()?),
+        "root-fans" => s.root_fans_merge = match value { "merge" => true, "split" => false, _ => return Err("--x-root-fans: merge|split".into()) },
         _ => return Err(format!("unknown study setting --x-{name}")),
     }
     Ok(())

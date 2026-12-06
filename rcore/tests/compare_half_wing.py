@@ -13,7 +13,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-HALF = ['--root-plane', '0.5', '--box-max', '2,2,2']
+# --x-root-fans merge: the harness predates the root rim fix, so the fork is compared with its previous treatment of the rim
+# (rim fans merged, open root edge sharp for Phong); the fixed default is covered by `cargo test` (halfplane::tests)
+HALF = ['--root-plane', '0.5', '--box-max', '2,2,2', '--x-root-fans', 'merge']
 WING = ['--dy0', '0.001', '--layers', '10', '--growth', '1.2', '--delta', repr(sum(.001 * 1.2 ** i for i in range(10))),
         '--h-surf', repr(3 / 2 ** 6), '--level', '6', '--domain-origin', '-1,0.5,-1', '--domain-size', '3',
         '--grade', '1000', '--h-max', '0.24', '--repair-sj', '0.05', '--fillet', '0', '--foam-only', '--force']

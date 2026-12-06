@@ -1923,7 +1923,7 @@ mod tests {
         assert!(st.rebuilt == st.bands && st.rebuild_open == 0, "rebuilt {} of {} bands, open {}", st.rebuilt, st.bands, st.rebuild_open);
         assert!(st.bands >= 1 && st.station_cols > 0, "{}", st.json());
         let n = 8;
-        let opt = LayerOptions { features: false, cont: 0, cont_rings: 3, zip: false, n, dy0: fit_dy0(delta, n, 1.2), growth: 1.2, snap: 0.4, repair_sj: 0.05, columns: Columns::Harmonic, smooth_sweeps: 25, hg_k: 8.0, feature_angle: 60.0, edge_nodes: true, phong: true, fan_bend: false };
+        let opt = LayerOptions { root_plane: None, features: false, cont: 0, cont_rings: 3, zip: false, n, dy0: fit_dy0(delta, n, 1.2), growth: 1.2, snap: 0.4, repair_sj: 0.05, columns: Columns::Harmonic, smooth_sweeps: 25, hg_k: 8.0, feature_angle: 60.0, edge_nodes: true, phong: true, fan_bend: false };
         let lm = build(&hc, &tris, &opt);
         println!("{}", lm.stats.json());
         assert_eq!(lm.stats.band_polys, hc.shell.polys.len());

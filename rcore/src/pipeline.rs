@@ -68,6 +68,8 @@ pub struct MeshSpec {
     /// hold the open rim of the shell in the plane y = `root_plane` (`halfplane`); nodes within `root_tol` of it belong to the rim
     pub root_plane: Option<f64>,
     pub root_tol: f64,
+    /// `--x-root-fans merge`: previous treatment of the root rim (rim fans merged, open root edge sharp for the Phong normals); see `LayerOptions::root_plane`
+    pub root_fans_merge: bool,
     /// drop the layer-mesh cells that start on or beyond this corner (`halfplane::drop_outside`)
     pub box_max: Option<[f64; 3]>,
     /// local surface sizes (`zones`)
@@ -86,7 +88,7 @@ pub struct MeshSpec {
 
 impl Default for MeshSpec {
     fn default() -> Self {
-        MeshSpec { origin: [0.0; 3], size: 1.0, lmax: 6, h_surf: 0.0, grade: 0.2, h_max: f64::INFINITY, delta: -1.0, mode: SignMode::Dexel, opt: Options::default(), nlayers: 0, dy0: -1.0, growth: 1.25, snap: 0.4, repair_sj: 0.05, features: false, cont: 0, cont_rings: 3, zip: false, columns: Columns::Harmonic, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, layer_untangle: false, relax_first: false, smooth: -1, write_foam: true, write_su2: true, write_shell_quads: false, curvature: false, curv: CurvOptions::default(), extra_levels: 3, grade_z: None, grade_fac: 0.5, edge_refine: None, fan_split: None, fan_align: (false, false), fan_bend: false, fan_refine: None, root_plane: None, root_tol: 0.03, box_max: None, zones: Default::default(), untangle_rings: 2, relax_step: 3.0, relax_max: 1000.0, relax_rounds: 8, merge: None, merge_cap: 6, merge_passes: 4 }
+        MeshSpec { origin: [0.0; 3], size: 1.0, lmax: 6, h_surf: 0.0, grade: 0.2, h_max: f64::INFINITY, delta: -1.0, mode: SignMode::Dexel, opt: Options::default(), nlayers: 0, dy0: -1.0, growth: 1.25, snap: 0.4, repair_sj: 0.05, features: false, cont: 0, cont_rings: 3, zip: false, columns: Columns::Harmonic, hg_k: 8.0, feature_angle: 0.0, edge_nodes: false, phong: false, layer_untangle: false, relax_first: false, smooth: -1, write_foam: true, write_su2: true, write_shell_quads: false, curvature: false, curv: CurvOptions::default(), extra_levels: 3, grade_z: None, grade_fac: 0.5, edge_refine: None, fan_split: None, fan_align: (false, false), fan_bend: false, fan_refine: None, root_plane: None, root_tol: 0.03, root_fans_merge: false, box_max: None, zones: Default::default(), untangle_rings: 2, relax_step: 3.0, relax_max: 1000.0, relax_rounds: 8, merge: None, merge_cap: 6, merge_passes: 4 }
     }
 }
 
@@ -244,7 +246,7 @@ pub fn run_with(tris: &[Tri], spec: &MeshSpec, out: &Path, geom: Option<&crate::
         if dy0 <= 0.0 {
             dy0 = layers::fit_dy0(delta, nlayers, growth);
         }
-        layers::build(&hc, tris, &LayerOptions { features: spec.features, cont: spec.cont, cont_rings: spec.cont_rings, zip: spec.zip, n: nlayers, dy0, growth, snap: spec.snap, repair_sj: spec.repair_sj, columns, hg_k: spec.hg_k, feature_angle: spec.feature_angle, edge_nodes: spec.edge_nodes, phong: spec.phong, fan_bend: spec.fan_bend, smooth_sweeps: if spec.smooth >= 0 { spec.smooth as usize } else if columns == Columns::Harmonic { 25 } else { 0 } })
+        layers::build(&hc, tris, &LayerOptions { root_plane: if spec.root_fans_merge { None } else { spec.root_plane.map(|y| (y, spec.root_tol)) }, features: spec.features, cont: spec.cont, cont_rings: spec.cont_rings, zip: spec.zip, n: nlayers, dy0, growth, snap: spec.snap, repair_sj: spec.repair_sj, columns, hg_k: spec.hg_k, feature_angle: spec.feature_angle, edge_nodes: spec.edge_nodes, phong: spec.phong, fan_bend: spec.fan_bend, smooth_sweeps: if spec.smooth >= 0 { spec.smooth as usize } else if columns == Columns::Harmonic { 25 } else { 0 } })
     });
     let mut lm = lm;
     let fix = match lm.as_mut() {
